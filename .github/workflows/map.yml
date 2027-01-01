@@ -1,0 +1,104 @@
+name: Get map
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/map.yml]
+permissions:
+  contents: write
+concurrency: map
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - shell: python
+        run: |
+          import gzip, json, os, time, urllib.parse, urllib.request
+          SERVERS = os.environ.get("MAP_SERVERS", "https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter").split()
+          PAUSE = float(os.environ.get("MAP_PAUSE", "8"))
+
+          def ask(q, what):
+              for n in range(8):
+                  try:
+                      r = urllib.request.Request(SERVERS[n % len(SERVERS)], urllib.parse.urlencode({"data": q}).encode(),
+                                                 {"User-Agent": "srilankan-railway-game/1.0 (github.com/asrblogger/Srilankan-Railway)"})
+                      d = json.load(urllib.request.urlopen(r, timeout=400))
+                      if "error" in d.get("remark", ""):
+                          raise RuntimeError(d["remark"][:200])
+                      print(f"{what}: {len(d['elements'])} things", flush=True)
+                      time.sleep(PAUSE)
+                      return d["elements"]
+                  except Exception as e:
+                      print(f"{what}: {e}. Trying again.", flush=True)
+                      time.sleep(PAUSE * (n + 2))
+              print(f"::warning::{what} was skipped")
+              return []
+
+          KEEP = ("name", "name:en", "name:si", "name:ta", "railway", "highway", "building", "building:levels", "height", "bridge", "tunnel",
+                  "layer", "service", "usage", "maxspeed", "gauge", "electrified", "passenger_lines", "crossing:barrier", "natural", "landuse",
+                  "leisure", "waterway", "water", "amenity", "shop", "tourism", "historic", "religion", "ele", "platforms", "public_transport")
+
+          def small(e):
+              o = {"i": f"{e['type'][0]}{e['id']}", "t": {k: v for k, v in e.get("tags", {}).items() if k in KEEP}}
+              if "geometry" in e:
+                  o["g"] = [[round(p["lat"], 6), round(p["lon"], 6)] for p in e["geometry"] if p]
+              elif "center" in e or "lat" in e:
+                  p = e.get("center", e)
+                  o["p"] = [round(p["lat"], 6), round(p["lon"], 6)]
+              return o
+
+          LK = '[out:json][timeout:300];area["ISO3166-1"="LK"][admin_level=2]->.a;'
+          rails = ask(LK + 'way[railway~"^(rail|narrow_gauge|disused|abandoned)$"](area.a);out tags geom;', "Railway tracks")
+          points = ask(LK + 'nwr[railway~"^(station|halt)$"](area.a);out tags center;', "Stations")
+          other = ask(LK + 'node[railway~"^(level_crossing|crossing|signal|switch|buffer_stop|turntable|tunnel|milestone)$"](area.a);out;', "Crossings and signals")
+          if not rails or not points:
+              raise SystemExit("The map server is too busy. Run it again in an hour.")
+          st = []
+          for p in map(small, points):
+              if "p" in p and all(abs(p["p"][0] - q["p"][0]) + abs(p["p"][1] - q["p"][1]) > 0.002 for q in st):
+                  st.append(p)
+          BIG = {"colombo fort": 800, "fort": 800, "maradana": 700, "ragama": 700, "kandy": 800, "anuradhapura": 800, "jaffna": 800, "galle": 800, "ella": 900,
+                 "කොළඹ කොටුව": 800, "කොටුව": 800, "මරදාන": 700, "රාගම": 700, "මහනුවර": 800, "අනුරාධපුර": 800, "යාපනය": 800, "ගාල්ල": 800, "ඇල්ල": 900}
+
+          def size(s):
+              for k in ("name:en", "name", "name:si"):
+                  n = s["t"].get(k, "").lower().replace("railway station", "").replace("station", "").replace("දුම්රිය ස්ථානය", "").replace("දුම්රියපළ", "").strip(" -,")
+                  if n in BIG:
+                      return BIG[n]
+              return 320
+
+          for s in st:
+              s["r"] = size(s)
+          big = [s for s in st if s["r"] > 320]
+          names = [s["t"].get("name:en", s["t"].get("name", "?")) for s in big]
+          print("Large areas:", ", ".join(names), flush=True)
+          rest = [s for s in st if s["r"] == 320]
+          groups = [[s] for s in big] + [rest[i:i + 12] for i in range(0, len(rest), 12)]
+          seen, town = set(), []
+          for i, grp in enumerate(groups):
+              u = ""
+              for s in grp:
+                  a = f"(around:{s['r']},{s['p'][0]},{s['p'][1]})"
+                  u += f'way[building]{a};way[highway]{a};way[natural]{a};way[landuse]{a};way[waterway]{a};way[leisure]{a};way[railway=platform]{a};node[natural=tree]{a};node[shop]{a};node[amenity]{a};node[tourism]{a};'
+              for e in ask(f"[out:json][timeout:300];({u});out tags geom;", f"Area {i + 1} of {len(groups)}"):
+                  if (e["type"], e["id"]) not in seen:
+                      seen.add((e["type"], e["id"]))
+                      town.append(small(e))
+          d = {"credit": "© OpenStreetMap contributors, ODbL, openstreetmap.org/copyright", "rails": [small(e) for e in rails], "stations": st,
+               "points": [small(e) for e in other], "town": town}
+          raw = json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode()
+          with gzip.open("map-data.json.gz", "wb", 9) as f:
+              f.write(raw)
+          m = f"Map ready: {len(rails)} tracks, {len(st)} stations, {len(other)} crossings and signals, {len(town)} things in towns. Large areas: {', '.join(names)}."
+          print(m)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(f"## {m}\n")
+      - run: |
+          git config user.name "map maker"
+          git config user.email "actions@users.noreply.github.com"
+          git add map-data.json.gz
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Add map data"
+          git pull -q --rebase && git push -q
