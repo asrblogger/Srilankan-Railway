@@ -1,0 +1,18 @@
+Srilankan Railway
+© 2027 asrblogger. All rights reserved.
+
+You may play this game for free at https://asrblogger.github.io/Srilankan-Railway/
+and share that link.
+
+Without written permission from the owner you may not copy, change, sell or
+host the game, its code, its voices, its logo or its original pictures and
+sounds, in whole or in part.
+
+Parts made by others keep their own licences and are not covered by the above:
+- three.js: MIT licence
+- Map data: © OpenStreetMap contributors, ODbL 1.0, openstreetmap.org/copyright
+- Fonts: SIL Open Font License
+- Free textures, models and sounds: their own licences, named in the game and in README.md
+Nothing here limits the rights that those licences give you.
+
+This is a fan-made game and is not connected with Sri Lanka Railways.
