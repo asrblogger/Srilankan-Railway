@@ -1,0 +1,71 @@
+name: Make voices
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: Choose sample first, listen, then all
+        type: choice
+        options: [sample, all]
+        default: sample
+        required: true
+      voice:
+        description: elevenlabs uses the secret ELEVENLABS_API_KEY
+        type: choice
+        options: [elevenlabs, free, gemini]
+        default: elevenlabs
+        required: true
+permissions:
+  contents: write
+  pages: write
+concurrency: voices
+jobs:
+  voices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/voice-cache
+          key: voices-${{ github.run_id }}
+          restore-keys: voices-
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          if [ -f voice-maker.zip ]; then unzip -q -o voice-maker.zip -d ~/maker; else cp -r voices ~/maker; fi
+      - if: inputs.voice == 'free'
+        run: |
+          pip install -q torch==2.16.0 torchaudio==2.11.1 torchcodec==1.0.0 --index-url https://download.pytorch.org/whl/cpu || true
+          pip install -q "coqui-tts[codec]==0.29.0"
+      - env:
+          GEMINI_API_KEY: ${{ inputs.voice == 'gemini' && secrets.GEMINI_API_KEY || '' }}
+          ELEVENLABS_API_KEY: ${{ inputs.voice == 'elevenlabs' && secrets.ELEVENLABS_API_KEY || '' }}
+          VOICE_BUDGET: 29500
+          GAME_DIR: ${{ github.workspace }}
+          WHAT: ${{ inputs.what || 'sample' }}
+          VOICE: ${{ inputs.voice || 'elevenlabs' }}
+        run: VOICE_CACHE=~/voice-cache node ~/maker/make-voices.mjs "$WHAT" "$VOICE"
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/voice-cache
+          key: voices-${{ github.run_id }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "voice maker"
+          git config user.email "actions@users.noreply.github.com"
+          for f in voice-samples.html voice-real.json voice-real.mp3 video-voice.json video-voice.mp3; do if [ -e "$f" ]; then git add "$f"; fi; done
+          if [ -e voice-real.mp3 ]; then git rm -q --ignore-unmatch voice-human.mp3; fi
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Add voices"
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
+          git pull -q --rebase && git push -q
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || echo "The page will update with your next upload."
